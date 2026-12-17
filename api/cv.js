@@ -156,7 +156,7 @@ async function generatePdf(url, warnings = []) {
     // Stap 3 mag de PDF nooit laten mislukken: bij een fout gaat hij gewoon verder zonder.
     try {
       await page.emulateMediaType("print");
-      await page.setViewport({ width: PRINT_WIDTH, height: PAGE_HEIGHT });
+      await page.setViewport({ width: PRINT_WIDTH, height: Math.round(PAGE_HEIGHT) });
       await page.evaluate(
         ({ pageH, minBelow }) => {
           // Geen page-break-regels (die geven in Framer-layouts lege/grijze pagina's).
