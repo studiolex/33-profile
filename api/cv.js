@@ -150,69 +150,42 @@ async function generatePdf(url, warnings = []) {
       });
     });
 
-    // 3) Geen kop meer alleen onderaan een pagina: meet op printbreedte waar
-    //    elke kop valt. Blijft er te weinig ruimte over voor de eerste rij
-    //    cases, dan start die kop op een nieuwe pagina.
-    // Stap 3 mag de PDF nooit laten mislukken: bij een fout gaat hij gewoon verder zonder.
+    // 3) Geen expertisekop meer alleen onderaan een pagina.
+    //    Geen meten en geen spacers: de browser krijgt "hier niet breken"-regels
+    //    tussen de kop (Info Stack), de beschrijving, de lijn en de cases.
+    //    Past dat niet meer, dan schuift de printmotor de kop zelf mee naar
+    //    de volgende pagina. Fout hier = PDF zonder deze stap, nooit een crash.
     try {
-      await page.emulateMediaType("print");
-      await page.setViewport({ width: PRINT_WIDTH, height: Math.round(PAGE_HEIGHT) });
-      await page.evaluate(
-        ({ pageH, minBelow }) => {
-          // Geen page-break-regels (die geven in Framer-layouts lege/grijze pagina's).
-          // In de plaats: een onzichtbare spacer vóór het expertiseblok die het
-          // precies naar de bovenkant van de volgende pagina duwt. Na elke stap
-          // wordt opnieuw gemeten, dus fouten stapelen niet op.
-          const docTop = (el) => el.getBoundingClientRect().top + window.scrollY;
+      await page.evaluate(() => {
+        document.querySelectorAll('[data-framer-name="Info Stack"]').forEach((bar) => {
+          const card = bar.parentElement;
+          if (!card) return;
+          const kids = [...card.children].filter((el) => el.offsetHeight > 0);
+          const casesIdx = kids.findIndex((el) =>
+            /^Cases Collection/.test(el.getAttribute("data-framer-name") || "")
+          );
+          const barIdx = kids.indexOf(bar);
+          if (barIdx < 0) return;
+          const lastIdx = casesIdx > barIdx ? casesIdx : barIdx;
 
-          const seen = new Set();
-          const bars = [];
-          document.querySelectorAll('[data-framer-name="Info Stack"], [data-cv-heading="1"]').forEach((el) => {
-            const box = el.closest('[data-framer-name="Info Stack"]') || el;
-            if (!seen.has(box)) { seen.add(box); bars.push(box); }
-          });
-          bars.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-
-          for (const bar of bars) {
-            const r = bar.getBoundingClientRect();
-            if (r.height <= 0) continue;
-
-            // Het hoogste element dat op dezelfde hoogte begint als de kop
-            // (= het hele expertiseblok), zodat kop + cases samen opschuiven.
-            let block = bar;
-            while (
-              block.parentElement &&
-              block.parentElement !== document.body &&
-              Math.abs(docTop(block.parentElement) - docTop(block)) < 4
-            ) {
-              block = block.parentElement;
-            }
-
-            const top = docTop(bar);
-            const used = top % pageH;
-            const left = pageH - used;
-            if (used < 1 || left >= r.height + minBelow) continue;
-
-            const spacer = document.createElement("div");
-            spacer.setAttribute("data-cv-spacer", "1");
-            spacer.style.cssText = "display:block;width:100%;flex:none;margin:0;padding:0;background:transparent;height:" + left + "px";
-            block.parentElement.insertBefore(spacer, block);
-
-            // Bijsturen voor gaps van de omliggende stack.
-            const newTop = docTop(bar);
-            const target = Math.ceil(top / pageH) * pageH;
-            const diff = target - newTop;
-            if (Math.abs(diff) >= 1) {
-              spacer.style.height = Math.max(0, left + diff) + "px";
-            }
+          for (let i = barIdx; i <= lastIdx; i++) {
+            const el = kids[i];
+            if (i < lastIdx) { el.style.breakAfter = "avoid"; el.style.pageBreakAfter = "avoid"; }
+            if (i > barIdx) { el.style.breakBefore = "avoid"; el.style.pageBreakBefore = "avoid"; }
+            if (i < lastIdx) { el.style.breakInside = "avoid"; el.style.pageBreakInside = "avoid"; }
           }
-        },
-        { pageH: PAGE_HEIGHT, minBelow: MIN_SPACE_BELOW_HEADING }
-      );
 
+          // De eerste case(s) houden zich vast aan de kop.
+          const cases = kids[casesIdx];
+          if (cases) {
+            const first = cases.querySelector(":scope > * > *") || cases.firstElementChild;
+            if (first) { first.style.breakInside = "avoid"; first.style.pageBreakInside = "avoid"; }
+          }
+        });
+      });
     } catch (err) {
       console.error("stap 3 mislukt", err);
-      warnings.push(String(err && err.message || err));
+      warnings.push(String((err && err.message) || err));
     }
 
     return await page.pdf(PDF_OPTIONS);
