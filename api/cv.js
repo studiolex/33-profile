@@ -151,36 +151,60 @@ async function generatePdf(url, warnings = []) {
     });
 
     // 3) Geen expertisekop meer alleen onderaan een pagina.
-    //    Geen meten en geen spacers: de browser krijgt "hier niet breken"-regels
-    //    tussen de kop (Info Stack), de beschrijving, de lijn en de cases.
-    //    Past dat niet meer, dan schuift de printmotor de kop zelf mee naar
-    //    de volgende pagina. Fout hier = PDF zonder deze stap, nooit een crash.
+    //    Chromium negeert "niet breken tussen"-regels in Framer-layouts, maar
+    //    respecteert wél "breek dit blok niet". Daarom: de kop, beschrijving,
+    //    lijn en de EERSTE RIJ cases samen in één onbreekbaar blok steken.
+    //    De rest van de cases loopt daaronder gewoon verder.
+    //    Fout hier = PDF zonder deze stap, nooit een crash.
     try {
       await page.evaluate(() => {
         document.querySelectorAll('[data-framer-name="Info Stack"]').forEach((bar) => {
           const card = bar.parentElement;
           if (!card) return;
-          const kids = [...card.children].filter((el) => el.offsetHeight > 0);
+          const kids = [...card.children];
+          const barIdx = kids.indexOf(bar);
           const casesIdx = kids.findIndex((el) =>
             /^Cases Collection/.test(el.getAttribute("data-framer-name") || "")
           );
-          const barIdx = kids.indexOf(bar);
-          if (barIdx < 0) return;
-          const lastIdx = casesIdx > barIdx ? casesIdx : barIdx;
+          if (barIdx < 0 || casesIdx <= barIdx) return;
 
-          for (let i = barIdx; i <= lastIdx; i++) {
-            const el = kids[i];
-            if (i < lastIdx) { el.style.breakAfter = "avoid"; el.style.pageBreakAfter = "avoid"; }
-            if (i > barIdx) { el.style.breakBefore = "avoid"; el.style.pageBreakBefore = "avoid"; }
-            if (i < lastIdx) { el.style.breakInside = "avoid"; el.style.pageBreakInside = "avoid"; }
-          }
-
-          // De eerste case(s) houden zich vast aan de kop.
           const cases = kids[casesIdx];
-          if (cases) {
-            const first = cases.querySelector(":scope > * > *") || cases.firstElementChild;
-            if (first) { first.style.breakInside = "avoid"; first.style.pageBreakInside = "avoid"; }
+          const items = [...cases.children].filter((el) => el.offsetHeight > 0);
+          if (!items.length) return;
+
+          const cardStyle = getComputedStyle(card);
+          const casesStyle = getComputedStyle(cases);
+          const rowGap = parseFloat(casesStyle.rowGap) || 0;
+
+          // Eerste rij = alle cases die op dezelfde hoogte beginnen als de eerste.
+          const firstTop = items[0].getBoundingClientRect().top;
+          const firstRow = items.filter((el) => Math.abs(el.getBoundingClientRect().top - firstTop) < 4);
+
+          // Kopie van de cases-lijst (zelfde Framer-klassen = zelfde grid) met enkel de eerste rij.
+          const head = cases.cloneNode(false);
+          head.removeAttribute("id");
+          firstRow.forEach((el) => head.appendChild(el));
+          head.style.paddingBottom = "0px";
+
+          const rest = [...cases.children].filter((el) => el.offsetHeight > 0);
+          if (rest.length) {
+            cases.style.paddingTop = rowGap + "px";
+          } else {
+            cases.style.display = "none";
+            head.style.paddingBottom = casesStyle.paddingBottom;
           }
+
+          // Onbreekbaar blok: kop t.e.m. eerste rij cases.
+          const wrap = document.createElement("div");
+          wrap.setAttribute("data-cv-keep", "1");
+          wrap.style.cssText =
+            "display:flex;flex-direction:column;width:100%;flex:none;" +
+            "gap:" + cardStyle.rowGap + ";break-inside:avoid;page-break-inside:avoid;";
+          card.insertBefore(wrap, bar);
+          for (let i = barIdx; i < casesIdx; i++) {
+            if (kids[i].offsetHeight > 0 || kids[i] === bar) wrap.appendChild(kids[i]);
+          }
+          wrap.appendChild(head);
         });
       });
     } catch (err) {
