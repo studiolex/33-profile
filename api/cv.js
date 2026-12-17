@@ -156,82 +156,82 @@ async function generatePdf(url, warnings = []) {
     });
 
     // 3) Geen expertisekop meer alleen onderaan een pagina.
+    //    Op de live site heet de grijze kop "SectionHeader" (binnen "ExpertiseItem")
+    //    en de cases-lijst "Cases Collection - Case Card Override".
     //    Chromium negeert "niet breken tussen"-regels in Framer-layouts, maar
-    //    respecteert wél "breek dit blok niet". Daarom: de kop, beschrijving,
-    //    lijn en de EERSTE RIJ cases samen in één onbreekbaar blok steken.
-    //    De rest van de cases loopt daaronder gewoon verder.
+    //    respecteert wél "breek dit blok niet". Daarom: kop (+ beschrijving/lijn)
+    //    en de EERSTE RIJ cases samen in één onbreekbaar blok.
     //    Fout hier = PDF zonder deze stap, nooit een crash.
     try {
       const info = await page.evaluate(() => {
-        const log = { infoStacks: 0, wrapped: 0, skipped: [], ancestors: [] };
-        const bars = document.querySelectorAll('[data-framer-name="Info Stack"]');
-        log.infoStacks = bars.length;
-        log.headings = [...document.querySelectorAll("h1,h2,h3,h4,h5")].slice(0, 6).map((h) => {
-          const chain = [];
-          let el = h;
-          for (let i = 0; i < 9 && el && el !== document.body; i++, el = el.parentElement) {
-            const kids = [...el.children].map((k) => (k.getAttribute("data-framer-name") || k.tagName.toLowerCase()) + ":" + k.offsetHeight).slice(0, 8).join(", ");
-            const cs = getComputedStyle(el);
-            chain.push(`${el.getAttribute("data-framer-name") || el.tagName.toLowerCase()} [${cs.display} ${cs.flexDirection} ov:${cs.overflow} h:${el.offsetHeight}] -> ${kids}`);
+        const log = { headers: 0, wrapped: 0, skipped: [] };
+        const isCases = (el) => /^Cases Collection/.test(el.getAttribute("data-framer-name") || "");
+        const findCases = (el) => (isCases(el) ? el : el.querySelector('[data-framer-name^="Cases Collection"]'));
+        const visible = (el) => el.offsetHeight > 0;
+
+        const headers = document.querySelectorAll('[data-framer-name="SectionHeader"]');
+        log.headers = headers.length;
+
+        headers.forEach((header) => {
+          const section = header.closest('[data-framer-name="ExpertiseItem"]') || document.body;
+
+          // Klim op tot het niveau waar een volgende "broer" de cases bevat.
+          let bar = header;
+          let sib = null;
+          while (bar && bar !== section) {
+            sib = null;
+            for (let n = bar.nextElementSibling; n; n = n.nextElementSibling) {
+              if (visible(n) && findCases(n)) { sib = n; break; }
+            }
+            if (sib) break;
+            bar = bar.parentElement;
           }
-          return { text: (h.textContent || "").slice(0, 40), chain };
-        });
-        log.names = [...new Set([...document.querySelectorAll("[data-framer-name]")].map((e) => e.getAttribute("data-framer-name")))].slice(0, 80);
-        if (bars[0]) {
-          let el = bars[0];
-          for (let i = 0; i < 12 && el; i++, el = el.parentElement) {
-            const cs = getComputedStyle(el);
-            log.ancestors.push([el.getAttribute("data-framer-name") || el.tagName, cs.display, cs.overflow, cs.breakInside, cs.position, Math.round(el.offsetHeight)].join(" | "));
-          }
-          log.cardKids = [...bars[0].parentElement.children].map((k) => (k.getAttribute("data-framer-name") || k.tagName) + ":" + k.offsetHeight);
-        }
-        bars.forEach((bar) => {
-          const card = bar.parentElement;
-          if (!card) return;
-          const kids = [...card.children];
-          const barIdx = kids.indexOf(bar);
-          const casesIdx = kids.findIndex((el) =>
-            /^Cases Collection/.test(el.getAttribute("data-framer-name") || "")
-          );
-          if (barIdx < 0 || casesIdx <= barIdx) { log.skipped.push("geen cases na kop"); return; }
+          if (!sib) { log.skipped.push("geen cases: " + (header.textContent || "").trim().slice(0, 30)); return; }
 
-          const cases = kids[casesIdx];
-          const items = [...cases.children].filter((el) => el.offsetHeight > 0);
-          if (!items.length) { log.skipped.push("geen zichtbare cases"); return; }
+          const grid = findCases(sib);
+          const items = [...grid.children].filter(visible);
+          if (!items.length) { log.skipped.push("lege cases"); return; }
 
-          const cardStyle = getComputedStyle(card);
-          const casesStyle = getComputedStyle(cases);
-          const rowGap = parseFloat(casesStyle.rowGap) || 0;
-
-          // Eerste rij = alle cases die op dezelfde hoogte beginnen als de eerste.
+          const gridStyle = getComputedStyle(grid);
+          const rowGap = parseFloat(gridStyle.rowGap) || 0;
           const firstTop = items[0].getBoundingClientRect().top;
           const firstRow = items.filter((el) => Math.abs(el.getBoundingClientRect().top - firstTop) < 4);
 
-          // Kopie van de cases-lijst (zelfde Framer-klassen = zelfde grid) met enkel de eerste rij.
-          const head = cases.cloneNode(false);
-          head.removeAttribute("id");
-          firstRow.forEach((el) => head.appendChild(el));
-          head.style.paddingBottom = "0px";
+          // Kopie van het pad sib → grid (zelfde Framer-klassen = zelfde opmaak),
+          // met enkel de eerste rij cases erin.
+          const path = [];
+          for (let el = grid; el; el = el.parentElement) { path.unshift(el); if (el === sib) break; }
+          let headTop = null, parentClone = null;
+          path.forEach((el) => {
+            const c = el.cloneNode(false);
+            c.removeAttribute("id");
+            if (!headTop) headTop = c; else parentClone.appendChild(c);
+            parentClone = c;
+          });
+          const headGrid = parentClone;
+          firstRow.forEach((el) => headGrid.appendChild(el));
+          headGrid.style.paddingBottom = "0px";
 
-          const rest = [...cases.children].filter((el) => el.offsetHeight > 0);
-          if (rest.length) {
-            cases.style.paddingTop = rowGap + "px";
+          if ([...grid.children].some(visible)) {
+            grid.style.paddingTop = rowGap + "px";
           } else {
-            cases.style.display = "none";
-            head.style.paddingBottom = casesStyle.paddingBottom;
+            sib.style.display = "none";
+            headGrid.style.paddingBottom = gridStyle.paddingBottom;
           }
 
-          // Onbreekbaar blok: kop t.e.m. eerste rij cases.
+          const container = bar.parentElement;
+          const cStyle = getComputedStyle(container);
           const wrap = document.createElement("div");
           wrap.setAttribute("data-cv-keep", "1");
           wrap.style.cssText =
             "display:flex;flex-direction:column;width:100%;flex:none;" +
-            "gap:" + cardStyle.rowGap + ";break-inside:avoid;page-break-inside:avoid;";
-          card.insertBefore(wrap, bar);
-          for (let i = barIdx; i < casesIdx; i++) {
-            if (kids[i].offsetHeight > 0 || kids[i] === bar) wrap.appendChild(kids[i]);
-          }
-          wrap.appendChild(head);
+            "gap:" + (cStyle.rowGap === "normal" ? "0px" : cStyle.rowGap) + ";" +
+            "break-inside:avoid;page-break-inside:avoid;";
+          container.insertBefore(wrap, bar);
+          const between = [];
+          for (let n = bar; n && n !== sib; n = n.nextElementSibling) between.push(n);
+          between.forEach((n) => wrap.appendChild(n));
+          wrap.appendChild(headTop);
           log.wrapped++;
         });
         return log;
