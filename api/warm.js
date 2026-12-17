@@ -1,6 +1,11 @@
-// Nachtelijke cache-warmer: genereert alle CV's alvast (3 tegelijk).
+// Cache-warmer: genereert alle CV's alvast (3 tegelijk).
+// Aanroepbaar door de Vercel Cron (CRON_SECRET) of manueel (WARM_SECRET).
 module.exports = async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${process.env.WARM_SECRET}`) {
+  const auth = req.headers.authorization || "";
+  const allowed = [process.env.WARM_SECRET, process.env.CRON_SECRET]
+    .filter(Boolean)
+    .map((s) => `Bearer ${s}`);
+  if (!allowed.includes(auth)) {
     return res.status(401).json({ error: "Unauthorized" });
   }
   try {
