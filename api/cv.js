@@ -5,15 +5,23 @@
 const SITE = "https://www.33chambers.co.uk";
 const SLUG_RE = /^[\p{L}\p{N}()'-]{1,80}$/u;
 
+const PDF_SCALE = 0.65;
 const PDF_OPTIONS = {
   format: "A4",
   printBackground: true,
-  scale: 0.65,
+  scale: PDF_SCALE,
   margin: { top: "12mm", bottom: "14mm", left: "0mm", right: "0mm" },
   displayHeaderFooter: true,
   headerTemplate: "<span></span>",
   footerTemplate: '<div style="width:100%;text-align:center;font-size:8px;color:#999;font-family:Arial,sans-serif;">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
 };
+
+// A4 = 210 x 297 mm. Omgerekend naar CSS-pixels op de gebruikte schaal.
+const MM_TO_PX = 96 / 25.4;
+const PRINT_WIDTH = Math.round((210 * MM_TO_PX) / PDF_SCALE);              // ±1221 px
+const PAGE_HEIGHT = Math.round(((297 - 12 - 14) * MM_TO_PX) / PDF_SCALE);  // ±1576 px
+// Minimale ruimte onder een kop, zodat minstens de eerste rij cases mee kan.
+const MIN_SPACE_BELOW_HEADING = 260;
 
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -86,6 +94,7 @@ async function generatePdf(url) {
     //    tussenelementen (lijnen/spacers) heen.
     //    De grote gouden naamsbanner wordt bewust volledig met rust gelaten:
     //    elke breekregel daarop veroorzaakt render-artefacten in Chromium.
+    //    Elke kopbalk krijgt ook data-cv-heading, voor stap 3.
     await page.evaluate(() => {
       const isSection = (el) =>
         el &&
@@ -99,6 +108,9 @@ async function generatePdf(url) {
 
         let bar = h.parentElement;
         if (!bar || bar.offsetHeight <= 0 || bar.offsetHeight >= 200) return;
+
+        bar.setAttribute("data-cv-heading", "1");
+        bar.style.breakAfter = "avoid";
 
         let next = bar.nextElementSibling;
         let hops = 0;
@@ -135,7 +147,31 @@ async function generatePdf(url) {
       });
     });
 
+    // 3) Geen kop meer alleen onderaan een pagina: meet op printbreedte waar
+    //    elke kop valt. Blijft er te weinig ruimte over voor de eerste rij
+    //    cases, dan start die kop op een nieuwe pagina.
     await page.emulateMediaType("print");
+    await page.setViewport({ width: PRINT_WIDTH, height: PAGE_HEIGHT });
+    await page.evaluate(
+      ({ pageH, minBelow }) => {
+        let shift = 0;
+        const bars = [...document.querySelectorAll('[data-cv-heading="1"]')];
+        for (const bar of bars) {
+          const r = bar.getBoundingClientRect();
+          if (r.height <= 0) continue;
+          const top = r.top + window.scrollY + shift;
+          const used = top % pageH;
+          const left = pageH - used;
+          if (used > 0 && left < r.height + minBelow) {
+            bar.style.breakBefore = "page";
+            bar.style.pageBreakBefore = "always";
+            shift += left;
+          }
+        }
+      },
+      { pageH: PAGE_HEIGHT, minBelow: MIN_SPACE_BELOW_HEADING }
+    );
+
     return await page.pdf(PDF_OPTIONS);
   } finally {
     await browser.close();
