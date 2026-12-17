@@ -19,7 +19,7 @@ const PDF_OPTIONS = {
 // A4 = 210 x 297 mm. Omgerekend naar CSS-pixels op de gebruikte schaal.
 const MM_TO_PX = 96 / 25.4;
 const PRINT_WIDTH = Math.round((210 * MM_TO_PX) / PDF_SCALE);              // ±1221 px
-const PAGE_HEIGHT = Math.round(((297 - 12 - 14) * MM_TO_PX) / PDF_SCALE);  // ±1576 px
+const PAGE_HEIGHT = ((297 - 12 - 14) * MM_TO_PX) / PDF_SCALE;  // ±1575.8 px (niet afronden)
 // Minimale ruimte onder een kop, zodat minstens de eerste rij cases mee kan.
 const MIN_SPACE_BELOW_HEADING = 260;
 
@@ -154,9 +154,12 @@ async function generatePdf(url) {
     await page.setViewport({ width: PRINT_WIDTH, height: PAGE_HEIGHT });
     await page.evaluate(
       ({ pageH, minBelow }) => {
-        let shift = 0;
-        // De grijze kopbalk van elke expertise heet in Framer "Info Stack".
-        // Valt een kop daarbinnen, dan verplaatsen we de hele balk, niet enkel de tekst.
+        // Geen page-break-regels (die geven in Framer-layouts lege/grijze pagina's).
+        // In de plaats: een onzichtbare spacer vóór het expertiseblok die het
+        // precies naar de bovenkant van de volgende pagina duwt. Na elke stap
+        // wordt opnieuw gemeten, dus fouten stapelen niet op.
+        const docTop = (el) => el.getBoundingClientRect().top + window.scrollY;
+
         const seen = new Set();
         const bars = [];
         document.querySelectorAll('[data-framer-name="Info Stack"], [data-cv-heading="1"]').forEach((el) => {
@@ -164,16 +167,38 @@ async function generatePdf(url) {
           if (!seen.has(box)) { seen.add(box); bars.push(box); }
         });
         bars.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+
         for (const bar of bars) {
           const r = bar.getBoundingClientRect();
           if (r.height <= 0) continue;
-          const top = r.top + window.scrollY + shift;
+
+          // Het hoogste element dat op dezelfde hoogte begint als de kop
+          // (= het hele expertiseblok), zodat kop + cases samen opschuiven.
+          let block = bar;
+          while (
+            block.parentElement &&
+            block.parentElement !== document.body &&
+            Math.abs(docTop(block.parentElement) - docTop(block)) < 4
+          ) {
+            block = block.parentElement;
+          }
+
+          const top = docTop(bar);
           const used = top % pageH;
           const left = pageH - used;
-          if (used > 0 && left < r.height + minBelow) {
-            bar.style.breakBefore = "page";
-            bar.style.pageBreakBefore = "always";
-            shift += left;
+          if (used < 1 || left >= r.height + minBelow) continue;
+
+          const spacer = document.createElement("div");
+          spacer.setAttribute("data-cv-spacer", "1");
+          spacer.style.cssText = "display:block;width:100%;flex:none;margin:0;padding:0;background:transparent;height:" + left + "px";
+          block.parentElement.insertBefore(spacer, block);
+
+          // Bijsturen voor gaps van de omliggende stack.
+          const newTop = docTop(bar);
+          const target = Math.ceil(top / pageH) * pageH;
+          const diff = target - newTop;
+          if (Math.abs(diff) >= 1) {
+            spacer.style.height = Math.max(0, left + diff) + "px";
           }
         }
       },
