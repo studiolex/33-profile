@@ -169,6 +169,26 @@ async function generatePdf(url, warnings = []) {
         const findCases = (el) => (isCases(el) ? el : el.querySelector('[data-framer-name^="Cases Collection"]'));
         const visible = (el) => el.offsetHeight > 0;
 
+        // De gouden "Experience & Expertise"-balk: Chromium splitst die anders in
+        // een leeg goud vlak onderaan pagina 1 + de tekst op pagina 2.
+        // Daarom de hele gekleurde balk (alle gekleurde lagen rond de titel) onbreekbaar maken.
+        log.banner = [];
+        document.querySelectorAll("h1,h2,h3,h4,h5,p").forEach((h) => {
+          if (!/experience\s*&\s*expertise/i.test(h.textContent || "")) return;
+          let top = null;
+          for (let el = h; el && el !== document.body; el = el.parentElement) {
+            const bg = getComputedStyle(el).backgroundColor;
+            if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent" && el.offsetHeight < 300) top = el;
+            if (el.offsetHeight >= 300) break;
+          }
+          const target = top || h.parentElement;
+          if (!target) return;
+          target.style.breakInside = "avoid";
+          target.style.pageBreakInside = "avoid";
+          target.style.breakAfter = "avoid";
+          log.banner.push((target.getAttribute("data-framer-name") || target.tagName) + ":" + target.offsetHeight);
+        });
+
         const headers = document.querySelectorAll('[data-framer-name="SectionHeader"]');
         log.headers = headers.length;
 
