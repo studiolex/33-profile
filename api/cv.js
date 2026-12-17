@@ -26,13 +26,14 @@ const MIN_SPACE_BELOW_HEADING = 260;
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET");
+  const warnings = [];
   try {
     const slug = decodeURIComponent(req.query.slug || "");
     if (!SLUG_RE.test(slug)) {
       return res.status(400).json({ error: "Ongeldige of ontbrekende ?slug=" });
     }
 
-    const pdf = await generatePdf(`${SITE}/people/${encodeURIComponent(slug)}/pdf`);
+    const pdf = await generatePdf(`${SITE}/people/${encodeURIComponent(slug)}/pdf`, warnings);
 
     const safeName = slug.normalize("NFD").replace(/[^\w-]/g, "");
     res.setHeader("Content-Type", "application/pdf");
@@ -41,11 +42,13 @@ module.exports = async (req, res) => {
     return res.send(Buffer.from(pdf));
   } catch (e) {
     console.error(e);
-    return res.status(500).json({ error: "PDF genereren mislukt, probeer opnieuw." });
+    const body = { error: "PDF genereren mislukt, probeer opnieuw." };
+    if (req.query.debug === "1") { body.detail = String(e && e.stack || e); body.warnings = warnings; }
+    return res.status(500).json(body);
   }
 };
 
-async function generatePdf(url) {
+async function generatePdf(url, warnings = []) {
   const chromium = (await import("@sparticuz/chromium")).default;
   const puppeteer = (await import("puppeteer-core")).default;
 
@@ -150,60 +153,67 @@ async function generatePdf(url) {
     // 3) Geen kop meer alleen onderaan een pagina: meet op printbreedte waar
     //    elke kop valt. Blijft er te weinig ruimte over voor de eerste rij
     //    cases, dan start die kop op een nieuwe pagina.
-    await page.emulateMediaType("print");
-    await page.setViewport({ width: PRINT_WIDTH, height: PAGE_HEIGHT });
-    await page.evaluate(
-      ({ pageH, minBelow }) => {
-        // Geen page-break-regels (die geven in Framer-layouts lege/grijze pagina's).
-        // In de plaats: een onzichtbare spacer vóór het expertiseblok die het
-        // precies naar de bovenkant van de volgende pagina duwt. Na elke stap
-        // wordt opnieuw gemeten, dus fouten stapelen niet op.
-        const docTop = (el) => el.getBoundingClientRect().top + window.scrollY;
+    // Stap 3 mag de PDF nooit laten mislukken: bij een fout gaat hij gewoon verder zonder.
+    try {
+      await page.emulateMediaType("print");
+      await page.setViewport({ width: PRINT_WIDTH, height: PAGE_HEIGHT });
+      await page.evaluate(
+        ({ pageH, minBelow }) => {
+          // Geen page-break-regels (die geven in Framer-layouts lege/grijze pagina's).
+          // In de plaats: een onzichtbare spacer vóór het expertiseblok die het
+          // precies naar de bovenkant van de volgende pagina duwt. Na elke stap
+          // wordt opnieuw gemeten, dus fouten stapelen niet op.
+          const docTop = (el) => el.getBoundingClientRect().top + window.scrollY;
 
-        const seen = new Set();
-        const bars = [];
-        document.querySelectorAll('[data-framer-name="Info Stack"], [data-cv-heading="1"]').forEach((el) => {
-          const box = el.closest('[data-framer-name="Info Stack"]') || el;
-          if (!seen.has(box)) { seen.add(box); bars.push(box); }
-        });
-        bars.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+          const seen = new Set();
+          const bars = [];
+          document.querySelectorAll('[data-framer-name="Info Stack"], [data-cv-heading="1"]').forEach((el) => {
+            const box = el.closest('[data-framer-name="Info Stack"]') || el;
+            if (!seen.has(box)) { seen.add(box); bars.push(box); }
+          });
+          bars.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
 
-        for (const bar of bars) {
-          const r = bar.getBoundingClientRect();
-          if (r.height <= 0) continue;
+          for (const bar of bars) {
+            const r = bar.getBoundingClientRect();
+            if (r.height <= 0) continue;
 
-          // Het hoogste element dat op dezelfde hoogte begint als de kop
-          // (= het hele expertiseblok), zodat kop + cases samen opschuiven.
-          let block = bar;
-          while (
-            block.parentElement &&
-            block.parentElement !== document.body &&
-            Math.abs(docTop(block.parentElement) - docTop(block)) < 4
-          ) {
-            block = block.parentElement;
+            // Het hoogste element dat op dezelfde hoogte begint als de kop
+            // (= het hele expertiseblok), zodat kop + cases samen opschuiven.
+            let block = bar;
+            while (
+              block.parentElement &&
+              block.parentElement !== document.body &&
+              Math.abs(docTop(block.parentElement) - docTop(block)) < 4
+            ) {
+              block = block.parentElement;
+            }
+
+            const top = docTop(bar);
+            const used = top % pageH;
+            const left = pageH - used;
+            if (used < 1 || left >= r.height + minBelow) continue;
+
+            const spacer = document.createElement("div");
+            spacer.setAttribute("data-cv-spacer", "1");
+            spacer.style.cssText = "display:block;width:100%;flex:none;margin:0;padding:0;background:transparent;height:" + left + "px";
+            block.parentElement.insertBefore(spacer, block);
+
+            // Bijsturen voor gaps van de omliggende stack.
+            const newTop = docTop(bar);
+            const target = Math.ceil(top / pageH) * pageH;
+            const diff = target - newTop;
+            if (Math.abs(diff) >= 1) {
+              spacer.style.height = Math.max(0, left + diff) + "px";
+            }
           }
+        },
+        { pageH: PAGE_HEIGHT, minBelow: MIN_SPACE_BELOW_HEADING }
+      );
 
-          const top = docTop(bar);
-          const used = top % pageH;
-          const left = pageH - used;
-          if (used < 1 || left >= r.height + minBelow) continue;
-
-          const spacer = document.createElement("div");
-          spacer.setAttribute("data-cv-spacer", "1");
-          spacer.style.cssText = "display:block;width:100%;flex:none;margin:0;padding:0;background:transparent;height:" + left + "px";
-          block.parentElement.insertBefore(spacer, block);
-
-          // Bijsturen voor gaps van de omliggende stack.
-          const newTop = docTop(bar);
-          const target = Math.ceil(top / pageH) * pageH;
-          const diff = target - newTop;
-          if (Math.abs(diff) >= 1) {
-            spacer.style.height = Math.max(0, left + diff) + "px";
-          }
-        }
-      },
-      { pageH: PAGE_HEIGHT, minBelow: MIN_SPACE_BELOW_HEADING }
-    );
+    } catch (err) {
+      console.error("stap 3 mislukt", err);
+      warnings.push(String(err && err.message || err));
+    }
 
     return await page.pdf(PDF_OPTIONS);
   } finally {
