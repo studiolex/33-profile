@@ -33,11 +33,6 @@ module.exports = async (req, res) => {
       return res.status(400).json({ error: "Ongeldige of ontbrekende ?slug=" });
     }
 
-    if (req.query.debug === "1") {
-      const pdfDbg = await generatePdf(`${SITE}/people/${encodeURIComponent(slug)}/pdf`, warnings);
-      res.setHeader("Cache-Control", "no-store");
-      return res.status(200).json({ bytes: pdfDbg.length, warnings });
-    }
     const pdf = await generatePdf(`${SITE}/people/${encodeURIComponent(slug)}/pdf`, warnings);
 
     const safeName = slug.normalize("NFD").replace(/[^\w-]/g, "");
@@ -48,7 +43,6 @@ module.exports = async (req, res) => {
   } catch (e) {
     console.error(e);
     const body = { error: "PDF genereren mislukt, probeer opnieuw." };
-    if (req.query.debug === "1") { body.detail = String(e && e.stack || e); body.warnings = warnings; }
     return res.status(500).json(body);
   }
 };
@@ -256,7 +250,7 @@ async function generatePdf(url, warnings = []) {
         });
         return log;
       });
-      warnings.push(info);
+      console.log("cv stap 3", JSON.stringify(info));
     } catch (err) {
       console.error("stap 3 mislukt", err);
       warnings.push(String((err && err.message) || err));
