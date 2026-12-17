@@ -166,6 +166,17 @@ async function generatePdf(url, warnings = []) {
         const log = { infoStacks: 0, wrapped: 0, skipped: [], ancestors: [] };
         const bars = document.querySelectorAll('[data-framer-name="Info Stack"]');
         log.infoStacks = bars.length;
+        log.headings = [...document.querySelectorAll("h1,h2,h3,h4,h5")].slice(0, 6).map((h) => {
+          const chain = [];
+          let el = h;
+          for (let i = 0; i < 9 && el && el !== document.body; i++, el = el.parentElement) {
+            const kids = [...el.children].map((k) => (k.getAttribute("data-framer-name") || k.tagName.toLowerCase()) + ":" + k.offsetHeight).slice(0, 8).join(", ");
+            const cs = getComputedStyle(el);
+            chain.push(`${el.getAttribute("data-framer-name") || el.tagName.toLowerCase()} [${cs.display} ${cs.flexDirection} ov:${cs.overflow} h:${el.offsetHeight}] -> ${kids}`);
+          }
+          return { text: (h.textContent || "").slice(0, 40), chain };
+        });
+        log.names = [...new Set([...document.querySelectorAll("[data-framer-name]")].map((e) => e.getAttribute("data-framer-name")))].slice(0, 80);
         if (bars[0]) {
           let el = bars[0];
           for (let i = 0; i < 12 && el; i++, el = el.parentElement) {
