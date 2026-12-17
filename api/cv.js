@@ -155,7 +155,15 @@ async function generatePdf(url) {
     await page.evaluate(
       ({ pageH, minBelow }) => {
         let shift = 0;
-        const bars = [...document.querySelectorAll('[data-cv-heading="1"]')];
+        // De grijze kopbalk van elke expertise heet in Framer "Info Stack".
+        // Valt een kop daarbinnen, dan verplaatsen we de hele balk, niet enkel de tekst.
+        const seen = new Set();
+        const bars = [];
+        document.querySelectorAll('[data-framer-name="Info Stack"], [data-cv-heading="1"]').forEach((el) => {
+          const box = el.closest('[data-framer-name="Info Stack"]') || el;
+          if (!seen.has(box)) { seen.add(box); bars.push(box); }
+        });
+        bars.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
         for (const bar of bars) {
           const r = bar.getBoundingClientRect();
           if (r.height <= 0) continue;
