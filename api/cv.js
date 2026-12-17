@@ -33,6 +33,11 @@ module.exports = async (req, res) => {
       return res.status(400).json({ error: "Ongeldige of ontbrekende ?slug=" });
     }
 
+    if (req.query.debug === "1") {
+      const pdfDbg = await generatePdf(`${SITE}/people/${encodeURIComponent(slug)}/pdf`, warnings);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json({ bytes: pdfDbg.length, warnings });
+    }
     const pdf = await generatePdf(`${SITE}/people/${encodeURIComponent(slug)}/pdf`, warnings);
 
     const safeName = slug.normalize("NFD").replace(/[^\w-]/g, "");
@@ -157,8 +162,19 @@ async function generatePdf(url, warnings = []) {
     //    De rest van de cases loopt daaronder gewoon verder.
     //    Fout hier = PDF zonder deze stap, nooit een crash.
     try {
-      await page.evaluate(() => {
-        document.querySelectorAll('[data-framer-name="Info Stack"]').forEach((bar) => {
+      const info = await page.evaluate(() => {
+        const log = { infoStacks: 0, wrapped: 0, skipped: [], ancestors: [] };
+        const bars = document.querySelectorAll('[data-framer-name="Info Stack"]');
+        log.infoStacks = bars.length;
+        if (bars[0]) {
+          let el = bars[0];
+          for (let i = 0; i < 12 && el; i++, el = el.parentElement) {
+            const cs = getComputedStyle(el);
+            log.ancestors.push([el.getAttribute("data-framer-name") || el.tagName, cs.display, cs.overflow, cs.breakInside, cs.position, Math.round(el.offsetHeight)].join(" | "));
+          }
+          log.cardKids = [...bars[0].parentElement.children].map((k) => (k.getAttribute("data-framer-name") || k.tagName) + ":" + k.offsetHeight);
+        }
+        bars.forEach((bar) => {
           const card = bar.parentElement;
           if (!card) return;
           const kids = [...card.children];
@@ -166,11 +182,11 @@ async function generatePdf(url, warnings = []) {
           const casesIdx = kids.findIndex((el) =>
             /^Cases Collection/.test(el.getAttribute("data-framer-name") || "")
           );
-          if (barIdx < 0 || casesIdx <= barIdx) return;
+          if (barIdx < 0 || casesIdx <= barIdx) { log.skipped.push("geen cases na kop"); return; }
 
           const cases = kids[casesIdx];
           const items = [...cases.children].filter((el) => el.offsetHeight > 0);
-          if (!items.length) return;
+          if (!items.length) { log.skipped.push("geen zichtbare cases"); return; }
 
           const cardStyle = getComputedStyle(card);
           const casesStyle = getComputedStyle(cases);
@@ -205,8 +221,11 @@ async function generatePdf(url, warnings = []) {
             if (kids[i].offsetHeight > 0 || kids[i] === bar) wrap.appendChild(kids[i]);
           }
           wrap.appendChild(head);
+          log.wrapped++;
         });
+        return log;
       });
+      warnings.push(info);
     } catch (err) {
       console.error("stap 3 mislukt", err);
       warnings.push(String((err && err.message) || err));
